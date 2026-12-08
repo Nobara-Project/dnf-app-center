@@ -1150,6 +1150,8 @@ class MainWindow(Adw.ApplicationWindow):
         self.queue_log_full: list[str] = []
         self.queue_worker_running = False
         self._reboot_in_progress = False
+        # Packages whose removal preview is being resolved
+        self._removal_previews: set[str] = set()
         self.current_queue_item: QueueItem | None = None
         self._appstream_pkg_names: set[str] = set()
         self.nav_buttons: dict[str, Gtk.Button] = {}
@@ -2721,6 +2723,61 @@ class MainWindow(Adw.ApplicationWindow):
             self._enqueue_update_batch([app])
             return
         action = preferred_action or ("remove" if app.installed else "install")
+        if action == "remove":
+            self._confirm_removal(app)
+            return
+        self._enqueue_action(app, action)
+
+    def _confirm_removal(self, app: AppEntry) -> None:
+        """Queue a removal, first asking when it would also remove packages
+        that require the app (removing those is what dnf does)."""
+        pkg = app.primary_pkg
+        if pkg in self._removal_previews:
+            return
+        self._removal_previews.add(pkg)
+        backend = self.backend
+
+        def worker() -> None:
+            try:
+                preview = backend.removal_preview([pkg])
+            except Exception:
+                traceback.print_exc()
+                preview = None
+            GLib.idle_add(self._removal_preview_ready, app, preview)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _removal_preview_ready(self, app: AppEntry, preview: tuple[list[str], list[str]] | None) -> bool:
+        pkg = app.primary_pkg
+        self._removal_previews.discard(pkg)
+        dependents, unused = preview or ([], [])
+        if not dependents:
+            # Nothing else needs it (or the removal will report why it can't be resolved)
+            self._enqueue_action(app, "remove")
+            return False
+        body = _("Removing {pkg} also removes these packages, which require it:").format(pkg=pkg)
+        body += "\n\n" + "\n".join(f"\u2022 {name}" for name in dependents)
+        if unused:
+            body += "\n\n" + _("{count} dependencies no longer needed are removed as well.").format(count=len(unused))
+        dialog = Adw.MessageDialog(transient_for=self, heading=_("Remove {pkg}?").format(pkg=pkg), body=body)
+        dialog.add_response("cancel", _("Cancel"))
+        dialog.add_response("remove", _("Remove"))
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        try:
+            dialog.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+        except AttributeError:
+            pass
+
+        def on_response(_dialog, response: str) -> None:
+            if response == "remove" and self._queued_state_label(app) is None:
+                self._enqueue_action(app, "remove")
+
+        dialog.connect("response", on_response)
+        dialog.present()
+        return False
+
+    def _enqueue_action(self, app: AppEntry, action: str) -> None:
         item = QueueItem(app=app, action=action, message=f"Queued to {action} {app.primary_pkg}")
         self.queue_items.append(item)
         self._append_queue_log(f"Queued {action} for {app.primary_pkg}")

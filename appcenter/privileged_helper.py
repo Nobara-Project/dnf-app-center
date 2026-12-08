@@ -303,10 +303,32 @@ def _run_system_update(sync_args: list[str] | None = None) -> tuple[bool, str]:
     return False, "\n".join(output_lines) or f"nobara-sync cli failed with exit code {rc}."
 
 
+def _resolve_problems(libdnf5, transaction) -> list[str]:
+    """The resolve problems of a transaction (get_problems() is a flag set, not a list)."""
+    if transaction.get_problems() == libdnf5.base.GoalProblem_NO_PROBLEM:
+        return []
+    return [str(log) for log in transaction.get_resolve_logs_as_strings()] or ["The transaction could not be resolved."]
+
+
+def _removal_base(libdnf5):
+    """A base with only the installed packages, as dnf5 remove uses.
+
+    With the available repositories loaded, the solver may keep a dependent
+    package by swapping it for another build (and removing more), instead of
+    removing it."""
+    base = libdnf5.base.Base()
+    base.load_config()
+    base.setup()
+    base.get_repo_sack().load_repos(libdnf5.repo.Repo.Type_SYSTEM)
+    return base
+
+
 def _run_transaction(libdnf5, base, action: str, pkg_name: str | list[str]) -> tuple[bool, str]:
     if action == "system-update":
         return _run_system_update(sync_args=_system_update_args(pkg_name))
 
+    if action == "remove":
+        base = _removal_base(libdnf5)
     goal = libdnf5.base.Goal(base)
     pkg_names = [pkg_name] if isinstance(pkg_name, str) else [pkg for pkg in pkg_name if pkg]
     if not pkg_names:
@@ -317,6 +339,8 @@ def _run_transaction(libdnf5, base, action: str, pkg_name: str | list[str]) -> t
             goal.add_install(name)
         description = f"Install {', '.join(target_names)}" if len(target_names) <= 3 else f"Install {len(target_names)} packages"
     elif action == "remove":
+        # As dnf5 remove: also remove the packages that require the targets
+        goal.set_allow_erasing(True)
         for name in target_names:
             goal.add_remove(name)
         description = f"Remove {', '.join(target_names)}" if len(target_names) <= 3 else f"Remove {len(target_names)} packages"
@@ -338,9 +362,9 @@ def _run_transaction(libdnf5, base, action: str, pkg_name: str | list[str]) -> t
 
     emit("log", message=f"Resolving transaction for {description}...")
     transaction = goal.resolve()
-    problems = list(transaction.get_problems() or [])
+    problems = _resolve_problems(libdnf5, transaction)
     if problems:
-        return False, "\n".join(str(problem) for problem in problems)
+        return False, "\n".join(problems)
 
     try:
         emit("log", message=f"Downloading packages for {description}...")

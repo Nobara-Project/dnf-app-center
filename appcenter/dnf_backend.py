@@ -422,11 +422,7 @@ class DnfBackend:
             transaction = goal.resolve()
         except Exception:
             return None
-        try:
-            if list(transaction.get_problems() or []):
-                return None
-        except Exception:
-            pass
+        # Listed even with resolve problems: what does resolve is still shown
         return transaction
 
     def _iter_transaction_packages(self, transaction) -> list:
@@ -888,7 +884,9 @@ class DnfBackend:
         if action == "system-update":
             return self._run_nobara_sync_cli(sync_args=self._system_update_args(pkg_name), event_cb=event_cb)
 
-        goal = self.libdnf5.base.Goal(self.base)
+        # Held here: the goal and its transaction keep only a weak reference
+        base = self._removal_base() if action == "remove" else self.base
+        goal = self.libdnf5.base.Goal(base)
         pkg_names = [pkg_name] if isinstance(pkg_name, str) else [pkg for pkg in pkg_name if pkg]
         if not pkg_names:
             return False, "No packages were specified."
@@ -898,6 +896,8 @@ class DnfBackend:
                 goal.add_install(name)
             description = f"Install {', '.join(target_names)}" if len(target_names) <= 3 else f"Install {len(target_names)} packages"
         elif action == "remove":
+            # As dnf5 remove: also remove the packages that require the targets
+            goal.set_allow_erasing(True)
             for name in target_names:
                 goal.add_remove(name)
             description = f"Remove {', '.join(target_names)}" if len(target_names) <= 3 else f"Remove {len(target_names)} packages"
@@ -1116,13 +1116,56 @@ class DnfBackend:
             return getattr(nested, "SUCCESS", None)
         return None
 
+    def _resolve_problems(self, transaction) -> list[str]:
+        """The resolve problems of a transaction (get_problems() is a flag set, not a list)."""
+        if transaction.get_problems() == self.libdnf5.base.GoalProblem_NO_PROBLEM:
+            return []
+        return [str(log) for log in transaction.get_resolve_logs_as_strings()] or ["The transaction could not be resolved."]
+
+    def _removal_base(self):
+        """A base with only the installed packages, as dnf5 remove uses.
+
+        With the available repositories loaded, the solver may keep a dependent
+        package by swapping it for another build (and removing more), instead of
+        removing it."""
+        base = self.libdnf5.base.Base()
+        base.load_config()
+        base.setup()
+        base.get_repo_sack().load_repos(self.libdnf5.repo.Repo.Type_SYSTEM)
+        return base
+
+    def removal_preview(self, pkg_names: list[str]) -> tuple[list[str], list[str]] | None:
+        """The other packages removing pkg_names would remove, as resolved for
+        the removal itself: (packages that require them, unused dependencies).
+        None if it can't be resolved; the removal then reports why."""
+        base = self._removal_base()
+        goal = self.libdnf5.base.Goal(base)
+        goal.set_allow_erasing(True)
+        for name in pkg_names:
+            goal.add_remove(name)
+        transaction = goal.resolve()
+        if self._resolve_problems(transaction):
+            return None
+        transaction_mod = self.libdnf5.transaction
+        dependents: set[str] = set()
+        unused: set[str] = set()
+        for item in transaction.get_transaction_packages():
+            name = item.get_package().get_name()
+            if item.get_action() != transaction_mod.TransactionItemAction_REMOVE or name in pkg_names:
+                continue
+            if item.get_reason() == transaction_mod.TransactionItemReason_CLEAN:
+                unused.add(name)
+            else:
+                dependents.add(name)
+        return sorted(dependents), sorted(unused)
+
     def _run_transaction(self, goal, description: str, event_cb: Callable[[dict], None] | None = None) -> tuple[bool, str]:
         if event_cb is not None:
             event_cb({"event": "log", "message": f"Resolving transaction for {description}..."})
         transaction = goal.resolve()
-        problems = list(transaction.get_problems() or [])
+        problems = self._resolve_problems(transaction)
         if problems:
-            return False, "\n".join(str(problem) for problem in problems)
+            return False, "\n".join(problems)
 
         try:
             if event_cb is not None:
