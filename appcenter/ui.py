@@ -1423,6 +1423,14 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _queue_rpm_file_install(self, rpm_paths: list[str]) -> None:
         rpm_paths = [str(Path(path)) for path in rpm_paths if str(path).lower().endswith('.rpm')]
+        # Source RPMs hold sources to build from, not something to install
+        source_rpms = [path for path in rpm_paths if path.lower().endswith('.src.rpm')]
+        rpm_paths = [path for path in rpm_paths if path not in source_rpms]
+        if source_rpms:
+            self._show_toast(_('Source RPMs can\'t be installed; open them with an archive manager: {files}').format(
+                files=', '.join(Path(path).name for path in source_rpms)))
+            if not rpm_paths:
+                return
         if not rpm_paths:
             self._show_toast('No RPM files were found in the drop.')
             return

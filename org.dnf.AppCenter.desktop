@@ -26,5 +26,6 @@ Icon=org.dnf.AppCenter
 Terminal=false
 Type=Application
 MimeType=application/x-rpm;application/x-redhat-package-manager;
+InitialPreference=10
 Categories=System;PackageManager;GTK;
 StartupNotify=true
