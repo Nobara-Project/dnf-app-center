@@ -3321,16 +3321,25 @@ class MainWindow(Adw.ApplicationWindow):
             return
         self._reboot_in_progress = True
         self.reboot_button.set_sensitive(False)
+        latest = next((item for item in reversed(self.queue_items) if item.action == "system-update"), None)
+        # nobara-sync allows a soft reboot (userspace only, no firmware or
+        # kernel startup) into offline mode when nothing else needs the boot loader.
+        self._request_restart(soft=bool(latest and latest.update_result.get("soft_reboot") is True))
+
+    def _request_restart(self, *, soft: bool) -> None:
         try:
             # Use the normal logind/polkit restart path, respecting inhibitors.
             # Run asynchronously so authentication cannot freeze the window.
-            process = Gio.Subprocess.new(["systemctl", "reboot"],
+            process = Gio.Subprocess.new(["systemctl", "soft-reboot" if soft else "reboot"],
                                          Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
-            process.communicate_utf8_async(None, None, self._reboot_finished)
+            process.communicate_utf8_async(None, None, self._reboot_finished, soft)
         except GLib.Error as error:
+            if soft:
+                self._request_restart(soft=False)
+                return
             self._reboot_failed(str(error))
 
-    def _reboot_finished(self, process: Gio.Subprocess, result: Gio.AsyncResult) -> None:
+    def _reboot_finished(self, process: Gio.Subprocess, result: Gio.AsyncResult, soft: bool = False) -> None:
         try:
             _ok, stdout, stderr = process.communicate_utf8_finish(result)
             if process.get_successful():
@@ -3339,6 +3348,11 @@ class MainWindow(Adw.ApplicationWindow):
             message = (stderr or stdout or _("The system could not restart.")).strip()
         except GLib.Error as error:
             message = str(error)
+        if soft and not any(word in message.lower() for word in ("access denied", "authentication", "inhibit")):
+            # Soft reboots unsupported or refused (not by the user or an
+            # inhibitor, which would refuse a restart too): restart normally.
+            self._request_restart(soft=False)
+            return
         self._reboot_failed(message)
 
     def _reboot_failed(self, message: str) -> None:
