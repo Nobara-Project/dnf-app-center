@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _PROGRESS = re.compile(r"\bNOBARA_UPDATE_PROGRESS(?:\s+|$)")
@@ -64,6 +65,23 @@ def last_result(lines: list[str]) -> dict:
         if result:
             return result
     return {}
+
+
+def set_power_off(enabled: bool) -> tuple[bool, str]:
+    """Let the prepared update shut the computer down instead of restarting it.
+
+    Needs root, and a nobara-sync whose results include "power_off".
+    """
+    command = ["nobara-sync", "after-update", "shutdown" if enabled else "restart"]
+    try:
+        process = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except OSError as error:
+        return False, str(error)
+    lines = (process.stdout + process.stderr).splitlines()
+    result = last_result(lines)
+    if process.returncode == 0 and result.get("power_off") is enabled:
+        return True, result["message"]
+    return False, visible_text("\n".join(lines)) or f"nobara-sync failed with exit code {process.returncode}."
 
 
 def visible_text(text: str) -> str:

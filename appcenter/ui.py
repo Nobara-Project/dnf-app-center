@@ -1150,6 +1150,8 @@ class MainWindow(Adw.ApplicationWindow):
         self.queue_log_full: list[str] = []
         self.queue_worker_running = False
         self._reboot_in_progress = False
+        self._power_off_pending = False
+        self._power_off_syncing = False
         # Packages whose removal preview is being resolved
         self._removal_previews: set[str] = set()
         self.current_queue_item: QueueItem | None = None
@@ -1719,6 +1721,19 @@ class MainWindow(Adw.ApplicationWindow):
         self.reboot_button.set_tooltip_text(_("Available when an update has finished and requires a restart."))
         self.reboot_button.connect("clicked", self._on_reboot_clicked)
         queue_actions.append(self.reboot_button)
+        self.power_off_switch = Gtk.Switch()
+        self.power_off_switch.set_valign(Gtk.Align.CENTER)
+        self.power_off_switch.set_sensitive(False)
+        self.power_off_switch.connect("state-set", self._on_power_off_state_set)
+        power_off_label = Gtk.Label(label=_("Shut down after updating"))
+        power_off_label.set_mnemonic_widget(self.power_off_switch)
+        power_off_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        power_off_box.set_tooltip_text(_(
+            "Shut the computer down when the scheduled update has finished, whether it succeeded or failed. "
+            "The updated system, or the previous one after a failure, starts the next time you turn it on."))
+        power_off_box.append(self.power_off_switch)
+        power_off_box.append(power_off_label)
+        queue_actions.append(power_off_box)
         box.append(queue_actions)
 
         self._refresh_queue_page()
@@ -3185,6 +3200,7 @@ class MainWindow(Adw.ApplicationWindow):
     def _refresh_queue_page(self) -> None:
         if hasattr(self, "reboot_button"):
             self.reboot_button.set_sensitive(self._can_reboot())
+            self._refresh_power_off_switch()
         if not hasattr(self, "bottom_queue_progress"):
             return
         # Keep package state in the progress model, not in one widget per
@@ -3309,12 +3325,67 @@ class MainWindow(Adw.ApplicationWindow):
     def _can_reboot(self) -> bool:
         # A result can arrive before the helper exits or while other queued
         # operations are pending. Never offer a restart during that work.
-        if self._reboot_in_progress or self.queue_worker_running:
+        if self._reboot_in_progress or self._power_off_pending or self.queue_worker_running:
             return False
         if any(item.status in {"queued", "running"} for item in self.queue_items):
             return False
-        latest = next((item for item in reversed(self.queue_items) if item.action == "system-update"), None)
+        latest = self._latest_system_update()
         return bool(latest and latest.status == "done" and latest.update_result.get("reboot_required") is True)
+
+    def _latest_system_update(self) -> QueueItem | None:
+        return next((item for item in reversed(self.queue_items) if item.action == "system-update"), None)
+
+    def _can_choose_power_off(self) -> bool:
+        # Only a scheduled update can still change how it ends. Updaters
+        # without this option do not report power_off.
+        latest = self._latest_system_update()
+        return (self._can_reboot() and latest.update_result.get("status") == "scheduled"
+                and "power_off" in latest.update_result)
+
+    def _refresh_power_off_switch(self) -> None:
+        if self._power_off_pending:
+            return
+        available = self._can_choose_power_off()
+        saved = available and self._latest_system_update().update_result.get("power_off") is True
+        self._power_off_syncing = True
+        try:
+            self.power_off_switch.set_active(saved)
+            self.power_off_switch.set_state(saved)
+        finally:
+            self._power_off_syncing = False
+        self.power_off_switch.set_sensitive(available)
+
+    def _on_power_off_state_set(self, switch: Gtk.Switch, state: bool) -> bool:
+        if self._power_off_syncing:
+            return False
+        if not self._can_choose_power_off():
+            self._refresh_power_off_switch()
+            return True
+        item = self._latest_system_update()
+        self._power_off_pending = True
+        switch.set_sensitive(False)
+        self.reboot_button.set_sensitive(False)
+
+        def worker() -> None:
+            # Saving the choice can ask for a password: never block the window
+            try:
+                ok, message = self.backend.set_update_power_off(state)
+            except Exception as error:
+                ok, message = False, str(error)
+            GLib.idle_add(self._power_off_saved, item, state, ok, message)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
+    def _power_off_saved(self, item: QueueItem, state: bool, ok: bool, message: str) -> bool:
+        self._power_off_pending = False
+        if ok:
+            item.update_result["power_off"] = state
+            item.message = message
+            self.update_banner.set_title(message)
+        self._refresh_queue_page()
+        self._show_toast(message)
+        return False
 
     def _on_reboot_clicked(self, _button: Gtk.Button) -> None:
         if not self._can_reboot():

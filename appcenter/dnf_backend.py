@@ -734,6 +734,12 @@ class DnfBackend:
             self.reload_state()
         return ok, message
 
+    def set_update_power_off(self, enabled: bool) -> tuple[bool, str]:
+        """Shut down instead of restarting once the scheduled update has finished or failed."""
+        if os.geteuid() == 0:
+            return update_output.set_power_off(enabled)
+        return self._run_privileged_helper_payload({"cmd": "update-power-off", "enabled": bool(enabled)})
+
     def execute_action(self, action: str, pkg_name: str | list[str], event_cb: Callable[[dict], None] | None = None) -> tuple[bool, str]:
         if action == 'install-rpms':
             ok, message = self._install_rpm_files([str(pkg) for pkg in (pkg_name if isinstance(pkg_name, list) else [pkg_name]) if pkg], event_cb)

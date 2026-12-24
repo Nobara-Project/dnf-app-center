@@ -436,6 +436,10 @@ def _handle_command(libdnf5, base, payload: dict) -> bool:
         ok, message = _set_repository_enabled(repo_id, enabled)
         emit("result", ok=ok, message=message)
         return True
+    if cmd == "update-power-off":
+        ok, message = update_output.set_power_off(payload.get("enabled") is True)
+        emit("result", ok=ok, message=message)
+        return True
     if cmd == 'install-rpms':
         paths = payload.get('paths')
         if not isinstance(paths, list):
