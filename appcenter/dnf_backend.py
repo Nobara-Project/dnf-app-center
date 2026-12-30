@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Callable, Iterable
+import fcntl
 import json
 import os
 import subprocess
@@ -23,6 +25,20 @@ class DnfUnavailable(RuntimeError):
     pass
 
 
+@contextmanager
+def _metadata_cache_lock():
+    """Serialize metadata loads between the app and the tray updater.
+
+    Both share libdnf5's per-user cache, which libdnf5 replaces in place on a
+    refresh. A load during that sees missing files or stale metadata."""
+    cache_home = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    path = cache_home / "dnf-app-center" / "metadata.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 @dataclass(slots=True)
 class PackageState:
     installed: bool
@@ -34,7 +50,7 @@ class PackageState:
 
 
 class DnfBackend:
-    def __init__(self) -> None:
+    def __init__(self, force_refresh: bool = False) -> None:
         try:
             import libdnf5  # type: ignore
         except Exception as exc:  # pragma: no cover - environment dependent
@@ -52,7 +68,7 @@ class DnfBackend:
         self._installed_packages_raw: list[AppEntry] | None = None
         self._upgradable_packages_raw: list[AppEntry] | None = None
         self.cache_authorization = True
-        self.reload_state()
+        self.reload_state(force_refresh=force_refresh)
 
     def _create_base(self, force_refresh: bool = False):
         def create_base():
@@ -74,7 +90,8 @@ class DnfBackend:
                     except Exception:
                         pass
             return base
-        return load_repositories(create_base)
+        with _metadata_cache_lock():
+            return load_repositories(create_base)
 
     def reload_state(self, force_refresh: bool = False) -> None:
         self.base = self._create_base(force_refresh=force_refresh)

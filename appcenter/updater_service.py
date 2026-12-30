@@ -257,10 +257,8 @@ class Updater:
         self._refresh_again = False
 
     def _check_updates(self, refresh: bool) -> int:
-        backend = DnfBackend()
+        backend = DnfBackend(force_refresh=refresh)
         try:
-            if refresh:
-                backend.reload_state(force_refresh=True)
             updates = backend.get_upgradable_packages()
             return len(updates)
         finally:
