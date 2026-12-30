@@ -1884,9 +1884,7 @@ class MainWindow(Adw.ApplicationWindow):
 
         def worker() -> None:
             try:
-                backend = DnfBackend()
-                if force:
-                    backend.reload_state(force_refresh=True)
+                backend = DnfBackend(force_refresh=force)
                 catalog = AppStreamCatalog()
                 apps = catalog.load()
                 backend.enrich_apps(apps)
