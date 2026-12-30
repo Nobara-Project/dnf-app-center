@@ -763,7 +763,12 @@ def _icon_names_from_launchables(app: AppEntry) -> list[str]:
         if not desktop_id.endswith('.desktop'):
             _icon_debug(app, f"skip non-desktop launchable {launchable!r}")
             continue
-        info = Gio.DesktopAppInfo.new(desktop_id)
+        try:
+            info = Gio.DesktopAppInfo.new(desktop_id)
+        except TypeError:
+            # PyGObject raises "constructor returned NULL" when the desktop
+            # file is not installed instead of returning None.
+            info = None
         if info is None:
             _icon_debug(app, f"DesktopAppInfo not found for {desktop_id!r}")
             continue
